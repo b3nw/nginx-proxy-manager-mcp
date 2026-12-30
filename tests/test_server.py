@@ -187,7 +187,7 @@ class _LogApiFakeClient:
         self.sources_result = sources_result or LogSources(
             hosts=LogHostSources(
                 proxy=[LogHostSource(id=7, label="app.example.com")],
-                stream=[LogHostSource(id=1, label="Port 5432 -> 10.0.0.5:5432")],
+                stream=[LogHostSource(id=1, label="Port 5432 -> 192.0.2.5:5432")],
             )
         )
         self.sources_error = sources_error

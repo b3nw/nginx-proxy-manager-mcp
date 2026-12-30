@@ -955,7 +955,7 @@ class TestUpstreamLogApi:
                     "proxy": [{"id": 1, "label": "app.example.com"}],
                     "redirection": [{"id": 2, "label": "old.example.com"}],
                     "dead": [],
-                    "stream": [{"id": 3, "label": "Port 5432 -> 10.0.0.5:5432"}],
+                    "stream": [{"id": 3, "label": "Port 5432 -> 192.0.2.5:5432"}],
                 },
             },
         )
