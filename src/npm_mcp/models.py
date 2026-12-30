@@ -155,3 +155,42 @@ class AuditLogEntry(BaseModel):
     object_id: int
     action: str
     meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class LogTailResult(BaseModel):
+    """Response from GET /api/logs/tail (NPM >= 2.16.0)."""
+
+    lines: list[str] = Field(default_factory=list)
+    size: int = 0
+    truncated: bool = False
+    exists: bool = False
+
+
+class LogSourceLabel(BaseModel):
+    """Label descriptor for a singleton log source."""
+
+    label: str = ""
+
+
+class LogHostSource(BaseModel):
+    """Selectable host entry returned by GET /api/logs/sources."""
+
+    id: int
+    label: str = ""
+
+
+class LogHostSources(BaseModel):
+    """Per-host-type log source lists returned by GET /api/logs/sources."""
+
+    proxy: list[LogHostSource] = Field(default_factory=list)
+    redirection: list[LogHostSource] = Field(default_factory=list)
+    dead: list[LogHostSource] = Field(default_factory=list)
+    stream: list[LogHostSource] = Field(default_factory=list)
+
+
+class LogSources(BaseModel):
+    """Response from GET /api/logs/sources (NPM >= 2.16.0)."""
+
+    system: LogSourceLabel = Field(default_factory=LogSourceLabel)
+    letsencrypt: LogSourceLabel = Field(default_factory=LogSourceLabel)
+    hosts: LogHostSources = Field(default_factory=LogHostSources)

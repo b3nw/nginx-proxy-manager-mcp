@@ -17,12 +17,23 @@ from .models import (
     AuditLogEntry,
     Certificate,
     HealthStatus,
+    LogSources,
+    LogTailResult,
     ProxyHost,
     Setting,
     TokenResponse,
 )
 
 logger = logging.getLogger(__name__)
+
+# Official upstream NPM >= 2.16.0 log viewer API constraints
+LOG_TYPES = ("system", "letsencrypt", "host")
+LOG_HOST_TYPES = ("proxy", "redirection", "dead", "stream")
+LOG_CHANNELS = ("access", "error")
+LOG_LEVELS = ("INFO", "WARN", "ERROR", "DEBUG", "SUCCESS", "FATAL", "COMPLETE")
+LOG_MIN_LINES = 1
+LOG_MAX_LINES = 1000
+LOG_MAX_SEARCH_LENGTH = 200
 
 
 class NpmClient:
@@ -315,6 +326,95 @@ class NpmClient:
         response = await self._request("GET", "/nginx/access-lists")
         data = response.json()
         return [AccessList(**item) for item in data]
+
+    async def get_log_sources(self) -> LogSources:
+        """List available log sources via ``GET /api/logs/sources`` (NPM >= 2.16.0)."""
+        response = await self._request("GET", "/logs/sources")
+        return LogSources(**response.json())
+
+    async def get_log_tail(
+        self,
+        log_type: str,
+        *,
+        host_type: str | None = None,
+        host_id: int | None = None,
+        channel: str | None = None,
+        lines: int | None = None,
+        level: str | None = None,
+        search: str | None = None,
+    ) -> LogTailResult:
+        """Tail a log source via ``GET /api/logs/tail`` (NPM >= 2.16.0).
+
+        Args:
+            log_type: ``"system"``, ``"letsencrypt"``, or ``"host"``.
+            host_type: Required when ``log_type="host"``
+                (``"proxy"``, ``"redirection"``, ``"dead"``, or ``"stream"``).
+            host_id: Required when ``log_type="host"`` (positive integer >= 1).
+            channel: Required when ``log_type="host"`` (``"access"`` or ``"error"``).
+            lines: Optional number of lines to return (1..1000; NPM defaults to 200).
+            level: Optional log level filter (only valid when ``log_type="system"``).
+            search: Optional case-insensitive plain-text search (1..200 chars).
+
+        Returns:
+            LogTailResult with lines, size, truncated, and exists flags.
+
+        Raises:
+            ValueError: If parameters violate upstream API constraints.
+            NpmNotFoundError: If NPM does not expose ``/api/logs/tail`` (NPM < 2.16.0).
+            NpmApiError: For permission errors (403) or other API errors.
+        """
+        if log_type not in LOG_TYPES:
+            raise ValueError(f"Invalid log_type {log_type!r}: must be one of {LOG_TYPES}")
+
+        params: dict[str, str | int] = {"type": log_type}
+
+        if log_type == "host":
+            if host_type not in LOG_HOST_TYPES:
+                raise ValueError(
+                    f"Invalid host_type {host_type!r}: must be one of {LOG_HOST_TYPES}"
+                )
+            if isinstance(host_id, bool) or not isinstance(host_id, int) or host_id < 1:
+                raise ValueError(f"Invalid host_id {host_id!r}: must be an integer >= 1")
+            if channel not in LOG_CHANNELS:
+                raise ValueError(f"Invalid channel {channel!r}: must be one of {LOG_CHANNELS}")
+            params["host_type"] = host_type
+            params["host_id"] = host_id
+            params["channel"] = channel
+        else:
+            if host_type is not None or host_id is not None or channel is not None:
+                raise ValueError(
+                    "host_type, host_id, and channel are only valid when log_type='host'"
+                )
+
+        if lines is not None:
+            if (
+                isinstance(lines, bool)
+                or not isinstance(lines, int)
+                or not (LOG_MIN_LINES <= lines <= LOG_MAX_LINES)
+            ):
+                raise ValueError(
+                    f"Invalid lines {lines!r}: must be an integer between "
+                    f"{LOG_MIN_LINES} and {LOG_MAX_LINES}"
+                )
+            params["lines"] = lines
+
+        if level is not None:
+            if log_type != "system":
+                raise ValueError("level filter is only valid when log_type='system'")
+            normalized_level = level.upper()
+            if normalized_level not in LOG_LEVELS:
+                raise ValueError(f"Invalid level {level!r}: must be one of {LOG_LEVELS}")
+            params["level"] = normalized_level
+
+        if search:
+            if len(search) > LOG_MAX_SEARCH_LENGTH:
+                raise ValueError(
+                    f"search must be at most {LOG_MAX_SEARCH_LENGTH} characters (got {len(search)})"
+                )
+            params["search"] = search
+
+        response = await self._request("GET", "/logs/tail", params=params)
+        return LogTailResult(**response.json())
 
     async def create_proxy_host(
         self,

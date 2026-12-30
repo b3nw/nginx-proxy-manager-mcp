@@ -108,3 +108,11 @@ class TestDestructiveToolsGuard:
         monkeypatch.setenv("NPM_MCP_ENABLE_DESTRUCTIVE_TOOLS", "true")
         settings = Settings()
         assert settings.mcp_enable_destructive_tools is True
+
+    def test_legacy_npm_log_dir_env_ignored(self, monkeypatch):
+        monkeypatch.setenv("NPM_IDENTITY", "test")
+        monkeypatch.setenv("NPM_SECRET", "test")
+        monkeypatch.setenv("NPM_LOG_DIR", "/data/npm-logs")
+        settings = Settings()
+        assert not hasattr(settings, "log_dir")
+        assert not hasattr(settings.get_instance(), "log_dir")

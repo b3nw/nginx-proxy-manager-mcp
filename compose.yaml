@@ -20,11 +20,7 @@ services:
       # - NPM_MCP_ENABLE_DESTRUCTIVE_TOOLS=true
       # Optional: Require bearer token for MCP HTTP clients
       # - NPM_MCP_AUTH_TOKEN=your-secret-token-here
-      # Optional: Log access (requires volume mount below)
-      # - NPM_LOG_DIR=/data/npm-logs
-    # volumes:
-    #   # Mount NPM's log directory for get_proxy_host_logs tool (read-only)
-    #   - npm_data:/data/npm-logs:ro    # named volume — see "Log Access" in README
+      # Log access uses NPM's built-in log API (requires NPM >= 2.16.0; no volume mount needed)
     # Uncomment to use .env file instead of inline environment
     # env_file:
     #   - .env
@@ -35,7 +31,7 @@ services:
       retries: 3
       start_period: 10s
 
-# Example: Running alongside NPM in same compose stack (with log access)
+# Example: Running alongside NPM in same compose stack
 # services:
 #   nginx-proxy-manager:
 #     image: jc21/nginx-proxy-manager:latest
@@ -53,9 +49,6 @@ services:
 #       - NPM_API_URL=http://nginx-proxy-manager:81/api
 #       - NPM_IDENTITY=admin@example.com
 #       - NPM_SECRET=changeme
-#       - NPM_LOG_DIR=/data/npm-logs
-#     volumes:
-#       - npm_data:/data/npm-logs:ro
 #     depends_on:
 #       - nginx-proxy-manager
 #
