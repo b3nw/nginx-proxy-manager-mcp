@@ -155,3 +155,20 @@ class AuditLogEntry(BaseModel):
     object_id: int
     action: str
     meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class LogTailResult(BaseModel):
+    """Response from GET /api/logs/tail (NPM >= 2.16.0)."""
+
+    lines: list[str] = Field(default_factory=list)
+    size: int = 0
+    truncated: bool = False
+    exists: bool = False
+
+
+class LogSources(BaseModel):
+    """Response from GET /api/logs/sources (NPM >= 2.16.0)."""
+
+    system: dict[str, Any] = Field(default_factory=dict)
+    letsencrypt: dict[str, Any] = Field(default_factory=dict)
+    hosts: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)

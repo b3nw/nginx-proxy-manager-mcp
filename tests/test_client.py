@@ -925,3 +925,165 @@ class TestAuditLog:
     async def test_negative_offset_rejected(self, httpx_mock):
         with pytest.raises(ValueError, match="offset must be non-negative"):
             await self._fetch(httpx_mock, total=10, limit=1, offset=-2)
+
+
+class TestUpstreamLogApi:
+    """Test official upstream NPM >= 2.16.0 log viewer API endpoints."""
+
+    @staticmethod
+    def _client() -> NpmClient:
+        return NpmClient(
+            base_url="http://localhost:81/api",
+            identity="test@example.com",
+            secret="password",
+        )
+
+    @pytest.mark.asyncio
+    async def test_get_log_sources_success(self, httpx_mock, mock_token_response):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:81/api/tokens",
+            json=mock_token_response,
+        )
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:81/api/logs/sources",
+            json={
+                "system": {"label": "System"},
+                "letsencrypt": {"label": "Let's Encrypt"},
+                "hosts": {
+                    "proxy": [{"id": 1, "label": "app.example.com"}],
+                    "redirection": [{"id": 2, "label": "old.example.com"}],
+                    "dead": [],
+                    "stream": [{"id": 3, "label": "Port 5432 -> 192.0.2.5:5432"}],
+                },
+            },
+        )
+
+        async with self._client() as client:
+            sources = await client.get_log_sources()
+
+        assert sources.system["label"] == "System"
+        assert sources.letsencrypt["label"] == "Let's Encrypt"
+        assert sources.hosts["proxy"] == [{"id": 1, "label": "app.example.com"}]
+        assert len(sources.hosts["redirection"]) == 1
+        assert sources.hosts["dead"] == []
+        assert len(sources.hosts["stream"]) == 1
+
+    @pytest.mark.asyncio
+    async def test_get_log_sources_404_raises_not_found(self, httpx_mock, mock_token_response):
+        from npm_mcp.exceptions import NpmNotFoundError
+
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:81/api/tokens",
+            json=mock_token_response,
+        )
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:81/api/logs/sources",
+            status_code=404,
+            json={"error": {"message": "Not Found"}},
+        )
+
+        async with self._client() as client:
+            with pytest.raises(NpmNotFoundError):
+                await client.get_log_sources()
+
+    @pytest.mark.asyncio
+    async def test_get_log_sources_403_raises_api_error(self, httpx_mock, mock_token_response):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:81/api/tokens",
+            json=mock_token_response,
+        )
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:81/api/logs/sources",
+            status_code=403,
+            json={"error": {"message": "Access Denied"}},
+        )
+
+        async with self._client() as client:
+            with pytest.raises(NpmApiError) as exc_info:
+                await client.get_log_sources()
+        assert exc_info.value.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_get_log_tail_host_params_and_response(self, httpx_mock, mock_token_response):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:81/api/tokens",
+            json=mock_token_response,
+        )
+        httpx_mock.add_response(
+            method="GET",
+            url=(
+                "http://localhost:81/api/logs/tail?"
+                "type=host&host_type=proxy&host_id=7&channel=access&lines=250&search=502"
+            ),
+            json={
+                "lines": ["200 GET /health", "502 GET /api"],
+                "size": 8192,
+                "truncated": True,
+                "exists": True,
+            },
+        )
+
+        async with self._client() as client:
+            res = await client.get_log_tail(
+                "host",
+                host_type="proxy",
+                host_id=7,
+                channel="access",
+                lines=250,
+                search="502",
+            )
+
+        assert res.lines == ["200 GET /health", "502 GET /api"]
+        assert res.size == 8192
+        assert res.truncated is True
+        assert res.exists is True
+
+    @pytest.mark.asyncio
+    async def test_get_log_tail_system_with_level_and_omits_empty_search(
+        self, httpx_mock, mock_token_response
+    ):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:81/api/tokens",
+            json=mock_token_response,
+        )
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:81/api/logs/tail?type=system&lines=50&level=ERROR",
+            json={"lines": ["ERROR line"], "size": 128, "truncated": False, "exists": True},
+        )
+
+        async with self._client() as client:
+            res = await client.get_log_tail("system", lines=50, level="error", search="")
+
+        assert res.lines == ["ERROR line"]
+        tail_req = [r for r in httpx_mock.get_requests(method="GET") if "/logs/tail" in str(r.url)]
+        assert len(tail_req) == 1
+        assert "search" not in tail_req[0].url.params
+
+    @pytest.mark.asyncio
+    async def test_get_log_tail_letsencrypt_exists_false(self, httpx_mock, mock_token_response):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:81/api/tokens",
+            json=mock_token_response,
+        )
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:81/api/logs/tail?type=letsencrypt",
+            json={"lines": [], "size": 0, "truncated": False, "exists": False},
+        )
+
+        async with self._client() as client:
+            res = await client.get_log_tail("letsencrypt")
+
+        assert res.exists is False
+        assert res.lines == []
+        assert res.size == 0

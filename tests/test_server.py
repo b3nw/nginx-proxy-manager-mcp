@@ -27,7 +27,13 @@ import pytest  # noqa: E402
 
 from npm_mcp import server  # noqa: E402
 from npm_mcp.config import NpmInstance  # noqa: E402
-from npm_mcp.models import ProxyHost  # noqa: E402
+from npm_mcp.exceptions import (  # noqa: E402
+    NpmApiError,
+    NpmAuthenticationError,
+    NpmConnectionError,
+    NpmNotFoundError,
+)
+from npm_mcp.models import HealthStatus, LogSources, LogTailResult, ProxyHost  # noqa: E402
 
 
 def _tool_fn(tool):
@@ -60,22 +66,60 @@ def _make_host(**overrides) -> ProxyHost:
 
 
 class _FakeClient:
-    """Records the kwargs the server tools hand to the NPM client."""
+    """Records calls and returns configurable responses for server tool tests."""
 
     def __init__(self):
         self.update_kwargs = None
         self.create_kwargs = None
+        self.host = _make_host()
+        self.host_error: Exception | None = None
+        self.tail_result = LogTailResult(lines=["200 GET /"], size=12, truncated=False, exists=True)
+        self.tail_error: Exception | None = None
+        self.sources_result = LogSources(
+            hosts={
+                "proxy": [{"id": 7, "label": "app.example.com"}],
+                "stream": [{"id": 1, "label": "Port 5432 -> 192.0.2.5:5432"}],
+            }
+        )
+        self.sources_error: Exception | None = None
+        self.auth_error: Exception | None = None
+        self.tail_calls: list[tuple[tuple, dict]] = []
+        self.sources_called = False
+
+    async def get_status(self) -> HealthStatus:
+        return HealthStatus(status="online", version={"major": "2", "minor": "16", "revision": "0"})
+
+    async def _ensure_authenticated(self) -> None:
+        if self.auth_error:
+            raise self.auth_error
+
+    async def get_settings(self) -> list:
+        return [{"id": "default-site"}]
 
     async def get_proxy_host(self, host_id):
-        return _make_host()
+        if self.host_error:
+            raise self.host_error
+        return self.host
 
     async def update_proxy_host(self, host_id, **kwargs):
         self.update_kwargs = kwargs
-        return _make_host()
+        return self.host
 
     async def create_proxy_host(self, **kwargs):
         self.create_kwargs = kwargs
-        return _make_host()
+        return self.host
+
+    async def get_log_tail(self, *args, **kwargs) -> LogTailResult:
+        self.tail_calls.append((args, kwargs))
+        if self.tail_error:
+            raise self.tail_error
+        return self.tail_result
+
+    async def get_log_sources(self) -> LogSources:
+        self.sources_called = True
+        if self.sources_error:
+            raise self.sources_error
+        return self.sources_result
 
 
 @pytest.fixture
@@ -143,3 +187,139 @@ async def test_details_include_hsts_subdomains(fake_client):
     assert details["ssl"]["hsts_enabled"] is True
     assert details["ssl"]["hsts_subdomains"] is True
     assert details["ssl"]["http2_support"] is True
+
+
+# ---------------------------------------------------------------------------
+# Upstream log API tools (get_proxy_host_logs & get_system_health)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("log_type", ["access", "error"])
+async def test_get_proxy_host_logs_success(fake_client, log_type):
+    fake_client.tail_result = LogTailResult(
+        lines=[f"sample {log_type} line 1", f"sample {log_type} line 2"],
+        size=4096,
+        truncated=False,
+        exists=True,
+    )
+
+    output = await _tool_fn(server.get_proxy_host_logs)(
+        host_id=7, log_type=log_type, lines=50, search="sample"
+    )
+    assert f"Proxy host [7] app.example.com - {log_type} log" in output
+    assert "Size: 4096 bytes" in output
+    assert "Filter: 'sample'" in output
+    assert "Showing 2 line(s) (up to 50):" in output
+    assert f"sample {log_type} line 1" in output
+    assert fake_client.tail_calls == [
+        (
+            ("host",),
+            {
+                "host_type": "proxy",
+                "host_id": 7,
+                "channel": log_type,
+                "lines": 50,
+                "search": "sample",
+            },
+        )
+    ]
+
+
+async def test_get_proxy_host_logs_clamps_lines_and_omits_empty_search(fake_client):
+    await _tool_fn(server.get_proxy_host_logs)(host_id=7, lines=5000, search="")
+    assert fake_client.tail_calls[-1][1]["lines"] == 1000
+    assert fake_client.tail_calls[-1][1]["search"] is None
+
+    await _tool_fn(server.get_proxy_host_logs)(host_id=7, lines=0)
+    assert fake_client.tail_calls[-1][1]["lines"] == 1
+
+
+async def test_get_proxy_host_logs_validates_inputs_before_calling_api(fake_client):
+    out_type = await _tool_fn(server.get_proxy_host_logs)(host_id=7, log_type="combined")
+    assert "Invalid log_type" in out_type
+
+    out_host = await _tool_fn(server.get_proxy_host_logs)(host_id=0)
+    assert "Invalid host_id" in out_host
+
+    out_search = await _tool_fn(server.get_proxy_host_logs)(host_id=7, search="a" * 201)
+    assert "maximum length is 200" in out_search
+
+    assert fake_client.tail_calls == []
+
+
+async def test_get_proxy_host_logs_exists_false(fake_client):
+    fake_client.tail_result = LogTailResult(lines=[], size=0, truncated=False, exists=False)
+
+    output = await _tool_fn(server.get_proxy_host_logs)(host_id=7, log_type="error")
+    assert "Proxy host [7] app.example.com - error log" in output
+    assert "log file does not exist yet" in output
+
+
+async def test_get_proxy_host_logs_empty_vs_no_search_match_vs_truncated(fake_client):
+    fake_client.tail_result = LogTailResult(lines=[], size=0, truncated=False, exists=True)
+    out_empty = await _tool_fn(server.get_proxy_host_logs)(host_id=7, log_type="error")
+    assert "(log file is empty)" in out_empty
+
+    out_empty_search = await _tool_fn(server.get_proxy_host_logs)(
+        host_id=7, log_type="error", search="timeout"
+    )
+    assert "(log file is empty; no entries matching 'timeout')" in out_empty_search
+
+    fake_client.tail_result = LogTailResult(lines=[], size=2048, truncated=True, exists=True)
+    out_nomatch = await _tool_fn(server.get_proxy_host_logs)(
+        host_id=7, log_type="access", search="502"
+    )
+    assert "exceeded NPM's per-request scan limit" in out_nomatch
+    assert "(no matching log entries found)" in out_nomatch
+
+
+async def test_get_proxy_host_logs_404_tail_reports_npm_version_requirement(fake_client):
+    fake_client.tail_error = NpmNotFoundError("Resource not found: /logs/tail")
+
+    output = await _tool_fn(server.get_proxy_host_logs)(host_id=7)
+    assert "HTTP 404" in output
+    assert "2.16.0" in output
+
+
+async def test_get_proxy_host_logs_404_host_not_confused_with_missing_log_api(fake_client):
+    fake_client.host_error = NpmNotFoundError("Resource not found: /nginx/proxy-hosts/999")
+
+    output = await _tool_fn(server.get_proxy_host_logs)(host_id=999)
+    assert "Proxy host [999] not found." in output
+    assert "2.16.0" not in output
+
+
+async def test_get_proxy_host_logs_403_reports_logs_list_permission(fake_client):
+    fake_client.tail_error = NpmApiError("Forbidden", status_code=403)
+
+    output = await _tool_fn(server.get_proxy_host_logs)(host_id=7)
+    assert "HTTP 403" in output
+    assert "logs:list" in output
+
+
+async def test_get_system_health_reports_log_api_available(fake_client):
+    output = await _tool_fn(server.get_system_health)()
+    assert "Log API: \u2705 (available \u2014 1 proxy host(s), 2 total host source(s))" in output
+    assert fake_client.sources_called is True
+
+
+async def test_get_system_health_handles_log_api_404_and_403_and_errors(fake_client):
+    fake_client.sources_error = NpmNotFoundError("Resource not found: /logs/sources")
+    out_404 = await _tool_fn(server.get_system_health)()
+    assert "Log API: \u274c (unavailable \u2014 requires NPM >= 2.16.0)" in out_404
+
+    fake_client.sources_error = NpmApiError("Access Denied", status_code=403)
+    out_403 = await _tool_fn(server.get_system_health)()
+    assert "Log API: \u274c (permission denied \u2014 requires logs:list permission)" in out_403
+
+    fake_client.sources_error = NpmConnectionError("timed out")
+    out_conn = await _tool_fn(server.get_system_health)()
+    assert "Log API: \u274c (connection error: timed out)" in out_conn
+
+    fake_client.sources_called = False
+    fake_client.sources_error = None
+    fake_client.auth_error = NpmAuthenticationError("bad creds")
+    out_auth = await _tool_fn(server.get_system_health)()
+    assert "Authenticated: \u274c" in out_auth
+    assert "Log API: \u274c (not checked \u2014 authentication failed)" in out_auth
+    assert fake_client.sources_called is False

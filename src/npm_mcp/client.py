@@ -17,12 +17,20 @@ from .models import (
     AuditLogEntry,
     Certificate,
     HealthStatus,
+    LogSources,
+    LogTailResult,
     ProxyHost,
     Setting,
     TokenResponse,
 )
 
 logger = logging.getLogger(__name__)
+
+# Official upstream NPM >= 2.16.0 log viewer API constraints
+LOG_CHANNELS = ("access", "error")
+LOG_MIN_LINES = 1
+LOG_MAX_LINES = 1000
+LOG_MAX_SEARCH_LENGTH = 200
 
 
 class NpmClient:
@@ -315,6 +323,58 @@ class NpmClient:
         response = await self._request("GET", "/nginx/access-lists")
         data = response.json()
         return [AccessList(**item) for item in data]
+
+    async def get_log_sources(self) -> LogSources:
+        """List available log sources via ``GET /api/logs/sources`` (NPM >= 2.16.0)."""
+        response = await self._request("GET", "/logs/sources")
+        return LogSources(**response.json())
+
+    async def get_log_tail(
+        self,
+        log_type: str,
+        *,
+        host_type: str | None = None,
+        host_id: int | None = None,
+        channel: str | None = None,
+        lines: int | None = None,
+        level: str | None = None,
+        search: str | None = None,
+    ) -> LogTailResult:
+        """Tail a log source via ``GET /api/logs/tail`` (NPM >= 2.16.0).
+
+        Args:
+            log_type: ``"system"``, ``"letsencrypt"``, or ``"host"``.
+            host_type: Required when ``log_type="host"``
+                (``"proxy"``, ``"redirection"``, ``"dead"``, or ``"stream"``).
+            host_id: Required when ``log_type="host"`` (positive integer >= 1).
+            channel: Required when ``log_type="host"`` (``"access"`` or ``"error"``).
+            lines: Optional number of lines to return (1..1000; NPM defaults to 200).
+            level: Optional log level filter (only valid when ``log_type="system"``).
+            search: Optional case-insensitive plain-text search (1..200 chars).
+
+        Returns:
+            LogTailResult with lines, size, truncated, and exists flags.
+
+        Raises:
+            NpmNotFoundError: If NPM does not expose ``/api/logs/tail`` (NPM < 2.16.0).
+            NpmApiError: For permission errors (403) or other API errors.
+        """
+        params: dict[str, str | int] = {"type": log_type}
+        if host_type is not None:
+            params["host_type"] = host_type
+        if host_id is not None:
+            params["host_id"] = host_id
+        if channel is not None:
+            params["channel"] = channel
+        if lines is not None:
+            params["lines"] = lines
+        if level is not None:
+            params["level"] = level.upper()
+        if search:
+            params["search"] = search
+
+        response = await self._request("GET", "/logs/tail", params=params)
+        return LogTailResult(**response.json())
 
     async def create_proxy_host(
         self,

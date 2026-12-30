@@ -25,7 +25,7 @@ DEFAULT_PROXY_SETTINGS: dict[str, Any] = {
 class NpmInstance:
     """Connection details for a single NPM instance."""
 
-    __slots__ = ("name", "api_url", "identity", "secret", "log_dir", "proxy_defaults")
+    __slots__ = ("name", "api_url", "identity", "secret", "proxy_defaults")
 
     def __init__(
         self,
@@ -33,14 +33,12 @@ class NpmInstance:
         api_url: str,
         identity: str,
         secret: str,
-        log_dir: str = "",
         proxy_defaults: dict[str, Any] | None = None,
     ):
         self.name = name
         self.api_url = api_url.rstrip("/")
         self.identity = identity
         self.secret = secret
-        self.log_dir = log_dir
         self.proxy_defaults = proxy_defaults or {}
 
     def get_proxy_defaults(self) -> dict[str, Any]:
@@ -72,7 +70,6 @@ class Settings(BaseSettings):
 
     # Optional bearer token for authenticating MCP clients over HTTP
     mcp_auth_token: str = ""
-    log_dir: str = ""
     proxy_defaults: dict[str, Any] = {}
     instances: dict[str, dict[str, Any]] = {}
     default_instance: str | None = None
@@ -126,24 +123,19 @@ class Settings(BaseSettings):
                             f"NPM_INSTANCES['{name}']['{field}'] must be a string, "
                             f"got {type(val).__name__}"
                         )
-                log_dir = cfg.get("log_dir", "")
-                if not isinstance(log_dir, str):
-                    raise ValueError(
-                        f"NPM_INSTANCES['{name}']['log_dir'] must be a string, "
-                        f"got {type(log_dir).__name__}"
-                    )
                 proxy_defaults = cfg.get("proxy_defaults", {})
                 if not isinstance(proxy_defaults, dict):
                     raise ValueError(
                         f"NPM_INSTANCES['{name}']['proxy_defaults'] must be an object, "
                         f"got {type(proxy_defaults).__name__}"
                     )
+                # Legacy "log_dir" keys in NPM_INSTANCES are ignored cleanly now
+                # that log retrieval uses NPM's HTTP API.
                 parsed[name] = NpmInstance(
                     name=name,
                     api_url=cfg["api_url"],
                     identity=cfg["identity"],
                     secret=cfg["secret"],
-                    log_dir=log_dir,
                     proxy_defaults=proxy_defaults,
                 )
             if self.default_instance:
@@ -162,7 +154,6 @@ class Settings(BaseSettings):
                 api_url=self.api_url,
                 identity=self.identity,
                 secret=self.secret,
-                log_dir=self.log_dir,
                 proxy_defaults=self.proxy_defaults,
             )
             self._default_instance_name = "default"

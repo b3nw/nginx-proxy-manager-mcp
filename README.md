@@ -66,7 +66,6 @@ NPM_PROXY_DEFAULTS='{"certificate_id": 24, "ssl_forced": true}'
 | `NPM_MCP_TRANSPORT` | No | `stdio` | Transport mode (`stdio` or `http`) |
 | `NPM_MCP_ENABLE_DESTRUCTIVE_TOOLS` | No | `false` | Enable write/destructive tools (create, update, delete, enable, disable) |
 | `NPM_MCP_AUTH_TOKEN` | No | - | Bearer token required for HTTP transport clients |
-| `NPM_LOG_DIR` | No | - | Path to mounted NPM log directory (enables `get_proxy_host_logs`) |
 | `NPM_PROXY_DEFAULTS` | No | `{}` | JSON defaults for `create_proxy_host` |
 | `NPM_INSTANCES` | No | - | JSON map of named NPM instances for multi-instance mode (see below) |
 | `NPM_DEFAULT_INSTANCE` | No | - | Name of the default instance for unnamed tool calls (defaults to the first instance in `NPM_INSTANCES`) |
@@ -97,10 +96,10 @@ NPM_PROXY_DEFAULTS='{"certificate_id": 24, "ssl_forced": true, "block_exploits":
 Manage multiple NPM servers from a single MCP instance by setting `NPM_INSTANCES`:
 
 ```bash
-NPM_INSTANCES='{"prod":{"api_url":"http://npm-prod:81/api","identity":"admin@prod.com","secret":"x","log_dir":"/data/prod-logs"},"staging":{"api_url":"http://npm-staging:81/api","identity":"admin@staging.com","secret":"y"}}'
+NPM_INSTANCES='{"prod":{"api_url":"http://npm-prod:81/api","identity":"admin@prod.com","secret":"x"},"staging":{"api_url":"http://npm-staging:81/api","identity":"admin@staging.com","secret":"y"}}'
 ```
 
-Each instance object supports: `api_url` (required), `identity` (required), `secret` (required), `log_dir` (optional), `proxy_defaults` (optional).
+Each instance object supports: `api_url` (required), `identity` (required), `secret` (required), `proxy_defaults` (optional). Legacy `log_dir` keys are ignored cleanly.
 
 When `NPM_INSTANCES` is set, single-instance settings (`NPM_API_URL`, `NPM_IDENTITY`, `NPM_SECRET`) are ignored. Every tool gains an optional `instance` parameter - omit it to target the explicit `NPM_DEFAULT_INSTANCE` (or the first configured instance in `NPM_INSTANCES` if unset).
 
@@ -148,7 +147,7 @@ Add to your `claude_desktop_config.json`:
 |------|-------------|
 | `list_proxy_hosts` | List all proxy hosts |
 | `get_proxy_host_details` | Get full config for a specific host |
-| `get_proxy_host_logs` | Retrieve nginx access/error logs for a proxy host (requires log mount) |
+| `get_proxy_host_logs` | Retrieve nginx access/error logs for a proxy host via NPM's log API (requires NPM >= 2.16.0) |
 | `get_system_health` | Check NPM version and status |
 | `search_audit_logs` | Query audit log entries |
 | `list_certificates` | List SSL certificates |
@@ -217,92 +216,16 @@ create_proxy_host(
 * To replace the entire locations list, pass a new `locations=[...]` list.
 * To remove all custom locations from a host, pass an empty list: `locations=[]`.
 
-## Log Access Setup
+## Log Access
 
-The `get_proxy_host_logs` tool reads nginx log files directly from disk. Since NPM has no API for log retrieval, you need to mount NPM's log directory into the MCP container.
+`get_proxy_host_logs` reads proxy host access and error logs directly through Nginx Proxy Manager's built-in log viewer API (`GET /api/logs/tail` and `GET /api/logs/sources`), introduced in **NPM v2.16.0**.
 
-NPM writes per-host logs to `/data/logs/` inside its container:
-- `proxy-host-{id}_access.log` — HTTP request log (client IP, status, path, user agent)
-- `proxy-host-{id}_error.log` — nginx error log (upstream failures, config issues)
+- **No volume mount required:** Log retrieval works purely over the NPM HTTP API — no shared `/data/logs` mount is needed.
+- **Requirements:** Nginx Proxy Manager `>= 2.16.0` and an NPM user with the `logs:list` permission (admin users have this by default). On NPM `< 2.16.0`, the tool reports that the log API is unavailable (`HTTP 404`).
+- **Limits:** `lines` is clamped to `1..1000` (default `100`), and `search` accepts up to `200` characters (case-insensitive plain-text match applied by NPM).
+- **Verifying availability:** Call `get_system_health` — it probes `GET /api/logs/sources` and reports whether the log API is available and permitted.
 
-### Docker Compose (same stack)
-
-If NPM and the MCP server share a compose stack with a named volume:
-
-```yaml
-services:
-  nginx-proxy-manager:
-    image: jc21/nginx-proxy-manager:latest
-    volumes:
-      - npm_data:/data
-
-  npm-mcp:
-    image: ghcr.io/b3nw/nginx-proxy-manager-mcp:latest
-    environment:
-      - NPM_API_URL=http://nginx-proxy-manager:81/api
-      - NPM_IDENTITY=admin@example.com
-      - NPM_SECRET=yourpassword
-      - NPM_LOG_DIR=/data/npm-logs
-    volumes:
-      # Mount NPM's /data volume — logs are in /data/logs/ inside it
-      - npm_data:/data/npm-logs:ro
-    depends_on:
-      - nginx-proxy-manager
-
-volumes:
-  npm_data:
-```
-
-> **Note:** NPM stores logs under `/data/logs/` inside its data volume. When you
-> mount the full `/data` volume to `/data/npm-logs`, the MCP server looks for logs at
-> `/data/npm-logs/logs/`. Set `NPM_LOG_DIR` to match your mount path plus `/logs`.
-
-If you mounted the full data volume:
-
-```bash
-NPM_LOG_DIR=/data/npm-logs/logs
-```
-
-### Bind Mount (separate stacks)
-
-If NPM uses a bind mount (e.g., `./npm-data:/data`), mount the logs subdirectory directly:
-
-```yaml
-npm-mcp:
-  volumes:
-    - /path/to/npm-data/logs:/data/npm-logs:ro
-  environment:
-    - NPM_LOG_DIR=/data/npm-logs
-```
-
-### Docker Run
-
-```bash
-docker run -d \
-  --name npm-mcp \
-  -p 8000:8000 \
-  -v npm_data:/data/npm-logs:ro \
-  -e NPM_API_URL=http://your-npm:81/api \
-  -e NPM_IDENTITY=admin@example.com \
-  -e NPM_SECRET=yourpassword \
-  -e NPM_LOG_DIR=/data/npm-logs/logs \
-  -e NPM_MCP_TRANSPORT=http \
-  ghcr.io/b3nw/nginx-proxy-manager-mcp:latest
-```
-
-### Local Development (non-Docker)
-
-Point `NPM_LOG_DIR` at wherever NPM's logs are on your filesystem:
-
-```bash
-NPM_LOG_DIR=/path/to/npm/data/logs npm-mcp
-```
-
-### Verifying the Mount
-
-After starting, call `get_system_health` — if the log directory is mounted and accessible
-the tool will confirm it. You can also call `get_proxy_host_logs` with any host ID to
-verify logs are readable.
+> **Breaking change (disk log reading removed):** Direct disk-based log reading (`NPM_LOG_DIR` and per-instance `log_dir` in `NPM_INSTANCES`) has been removed in favor of NPM's official log API. If existing deployments still set `NPM_LOG_DIR` in the environment or `"log_dir"` inside `NPM_INSTANCES`, those legacy settings are safely ignored at startup.
 
 ## Development
 

@@ -97,21 +97,6 @@ class TestMultiInstance:
                 instances={"site1": {"api_url": 123, "identity": "a", "secret": "b"}},
             )
 
-        # Invalid log_dir type (list)
-        with pytest.raises(ValueError, match="must be a string"):
-            Settings(
-                identity="i",
-                secret="s",
-                instances={
-                    "site1": {
-                        "api_url": "http://npm:81/api",
-                        "identity": "a",
-                        "secret": "b",
-                        "log_dir": [],
-                    }
-                },
-            )
-
         # Invalid proxy_defaults type (str)
         with pytest.raises(ValueError, match="must be an object"):
             Settings(
@@ -126,6 +111,32 @@ class TestMultiInstance:
                     }
                 },
             )
+
+    def test_legacy_log_dir_ignored_cleanly(self, monkeypatch):
+        """Legacy NPM_LOG_DIR env var and NPM_INSTANCES log_dir keys must not crash startup."""
+        monkeypatch.setenv("NPM_LOG_DIR", "/data/legacy-logs")
+        s = Settings(
+            identity="i",
+            secret="s",
+            instances={
+                "prod": {
+                    "api_url": "http://prod:81/api",
+                    "identity": "a@example.com",
+                    "secret": "p",
+                    "log_dir": "/data/prod-logs",
+                },
+                "legacy_non_str": {
+                    "api_url": "http://staging:81/api",
+                    "identity": "b@example.com",
+                    "secret": "s",
+                    "log_dir": ["ignored"],
+                },
+            },
+        )
+        prod = s.get_instance("prod")
+        assert prod.api_url == "http://prod:81/api"
+        assert not hasattr(prod, "log_dir")
+        assert s.get_instance("legacy_non_str").api_url == "http://staging:81/api"
 
     def test_default_instance_selection(self):
         # Explicit default instance configuration

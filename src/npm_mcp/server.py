@@ -8,10 +8,20 @@ from typing import Any
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
-from .client import NpmClient
+from .client import (
+    LOG_CHANNELS,
+    LOG_MAX_LINES,
+    LOG_MAX_SEARCH_LENGTH,
+    LOG_MIN_LINES,
+    NpmClient,
+)
 from .config import NpmInstance, settings
-from .exceptions import NpmApiError, NpmAuthenticationError, NpmConnectionError, NpmLogError
-from .logs import is_log_dir_configured, list_available_logs, read_log_lines
+from .exceptions import (
+    NpmApiError,
+    NpmAuthenticationError,
+    NpmConnectionError,
+    NpmNotFoundError,
+)
 from .models import ForwardScheme
 
 logger = logging.getLogger(__name__)
@@ -98,8 +108,6 @@ def _format_error(e: Exception) -> str:
         return f"Authentication failed: {e}"
     elif isinstance(e, NpmConnectionError):
         return f"Connection error: {e}"
-    elif isinstance(e, NpmLogError):
-        return f"Log error: {e}"
     elif isinstance(e, NpmApiError):
         return f"API error: {e}"
     return f"Error: {e}"
@@ -246,15 +254,27 @@ async def get_system_health(instance: str | None = None) -> str:
                 result.append("Admin access: \u274c (limited permissions)")
         except NpmAuthenticationError:
             result.append("Authenticated: \u274c (check credentials)")
-
-        log_dir = inst.log_dir
-        if log_dir and is_log_dir_configured(log_dir):
-            logs = list_available_logs(log_dir)
-            result.append(f"Log directory: \u2705 ({len(logs)} log files found)")
+            result.append("Log API: \u274c (not checked \u2014 authentication failed)")
         else:
-            result.append(
-                "Log directory: \u274c (not configured \u2014 set NPM_LOG_DIR or instance log_dir)"
-            )
+            try:
+                sources = await client.get_log_sources()
+                proxy_count = len(sources.hosts.get("proxy", []))
+                host_count = sum(len(v) for v in sources.hosts.values())
+                result.append(
+                    f"Log API: \u2705 (available \u2014 {proxy_count} proxy host(s), "
+                    f"{host_count} total host source(s))"
+                )
+            except NpmNotFoundError:
+                result.append("Log API: \u274c (unavailable \u2014 requires NPM >= 2.16.0)")
+            except NpmApiError as e:
+                detail = (
+                    "permission denied \u2014 requires logs:list permission"
+                    if e.status_code == 403
+                    else f"API error: {e}"
+                )
+                result.append(f"Log API: \u274c ({detail})")
+            except NpmConnectionError as e:
+                result.append(f"Log API: \u274c (connection error: {e})")
 
         return "\n".join(result)
 
@@ -612,50 +632,96 @@ async def get_proxy_host_logs(
     search: str | None = None,
     instance: str | None = None,
 ) -> str:
-    """Retrieve recent nginx log entries for a specific proxy host.
+    """Retrieve recent nginx log entries for a specific proxy host via the NPM log API.
+
+    Requires Nginx Proxy Manager >= 2.16.0 and the ``logs:list`` permission.
 
     Args:
         host_id: The ID of the proxy host
         log_type: "access" or "error" (default: "access")
-        lines: Number of most recent lines (default: 100, max: 500)
-        search: Optional case-insensitive filter string
+        lines: Number of most recent lines (default: 100, clamped to 1..1000)
+        search: Optional case-insensitive filter string (max 200 characters)
         instance: NPM instance name (omit for default)
     """
-    try:
-        client, inst = _resolve(instance)
-        host = await client.get_proxy_host(host_id)
-        domains = ", ".join(host.domain_names)
+    if host_id < 1:
+        return f"Invalid host_id: {host_id!r} (must be a positive integer)."
+    if log_type not in LOG_CHANNELS:
+        return f"Invalid log_type: {log_type!r} (must be 'access' or 'error')."
 
-        log_dir = inst.log_dir
-        if not log_dir:
-            return (
-                "Log directory not configured for this instance. "
-                "Set log_dir in the instance config or NPM_LOG_DIR."
-            )
-
-        result = read_log_lines(
-            host_id=host_id,
-            log_type=log_type,
-            lines=lines,
-            search=search,
-            log_dir=log_dir,
+    clamped_lines = max(LOG_MIN_LINES, min(lines, LOG_MAX_LINES))
+    effective_search = search if search else None
+    if effective_search is not None and len(effective_search) > LOG_MAX_SEARCH_LENGTH:
+        return (
+            f"Invalid search query: maximum length is {LOG_MAX_SEARCH_LENGTH} characters "
+            f"(got {len(effective_search)})."
         )
 
-        header_parts = [
-            f"Proxy host [{host_id}] {domains} - {log_type} log",
-            f"File: {result['file']}",
-        ]
-        if result["total_lines_in_file"] is not None:
-            header_parts.append(f"Total lines in file: {result['total_lines_in_file']}")
-        if result["matched_lines"] is not None:
-            header_parts.append(f"Lines matching '{search}': {result['matched_lines']}")
-        header_parts.append(f"Showing last {result['returned_lines']} lines:")
+    try:
+        client, _ = _resolve(instance)
+        try:
+            host = await client.get_proxy_host(host_id)
+        except NpmNotFoundError:
+            return f"Proxy host [{host_id}] not found."
+
+        domains = ", ".join(host.domain_names) or "(no domains)"
+
+        try:
+            result = await client.get_log_tail(
+                "host",
+                host_type="proxy",
+                host_id=host_id,
+                channel=log_type,
+                lines=clamped_lines,
+                search=effective_search,
+            )
+        except NpmNotFoundError:
+            return (
+                "Log API unavailable (HTTP 404). "
+                "Reading logs requires Nginx Proxy Manager >= 2.16.0."
+            )
+        except NpmApiError as e:
+            if e.status_code == 403:
+                return (
+                    "Permission denied (HTTP 403): the configured NPM user lacks "
+                    "the 'logs:list' permission required to read logs."
+                )
+            raise
+
+        header_parts = [f"Proxy host [{host_id}] {domains} - {log_type} log"]
+        if not result.exists:
+            return (
+                f"{header_parts[0]}\n\n"
+                f"(log file does not exist yet \u2014 the proxy host may not have "
+                f"received any {log_type} events)"
+            )
+
+        header_parts.append(f"Size: {result.size} bytes")
+        if result.truncated:
+            header_parts.append(
+                "Note: Log file exceeded NPM's per-request scan limit; "
+                "output reflects only the most recent scanned portion."
+            )
+        if effective_search is not None:
+            header_parts.append(f"Filter: '{effective_search}'")
+        header_parts.append(f"Showing {len(result.lines)} line(s) (up to {clamped_lines}):")
 
         header = "\n".join(header_parts)
-        if not result["lines"]:
-            return f"{header}\n\n(no log entries found)"
-        log_output = "\n".join(result["lines"])
-        return f"{header}\n\n{log_output}"
+        if not result.lines:
+            if result.size == 0:
+                empty_msg = (
+                    f"(log file is empty; no entries matching '{effective_search}')"
+                    if effective_search is not None
+                    else "(log file is empty)"
+                )
+            else:
+                empty_msg = (
+                    "(no matching log entries found)"
+                    if effective_search is not None
+                    else "(no log entries returned)"
+                )
+            return f"{header}\n\n{empty_msg}"
+
+        return f"{header}\n\n" + "\n".join(result.lines)
 
     except Exception as e:
         return _format_error(e)
