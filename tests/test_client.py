@@ -963,14 +963,12 @@ class TestUpstreamLogApi:
         async with self._client() as client:
             sources = await client.get_log_sources()
 
-        assert sources.system.label == "System"
-        assert sources.letsencrypt.label == "Let's Encrypt"
-        assert len(sources.hosts.proxy) == 1
-        assert sources.hosts.proxy[0].id == 1
-        assert sources.hosts.proxy[0].label == "app.example.com"
-        assert len(sources.hosts.redirection) == 1
-        assert sources.hosts.dead == []
-        assert len(sources.hosts.stream) == 1
+        assert sources.system["label"] == "System"
+        assert sources.letsencrypt["label"] == "Let's Encrypt"
+        assert sources.hosts["proxy"] == [{"id": 1, "label": "app.example.com"}]
+        assert len(sources.hosts["redirection"]) == 1
+        assert sources.hosts["dead"] == []
+        assert len(sources.hosts["stream"]) == 1
 
     @pytest.mark.asyncio
     async def test_get_log_sources_404_raises_not_found(self, httpx_mock, mock_token_response):
@@ -1089,52 +1087,3 @@ class TestUpstreamLogApi:
         assert res.exists is False
         assert res.lines == []
         assert res.size == 0
-
-    @pytest.mark.asyncio
-    async def test_get_log_tail_validation_errors(self):
-        async with self._client() as client:
-            with pytest.raises(ValueError, match="Invalid log_type"):
-                await client.get_log_tail("invalid")
-
-            with pytest.raises(ValueError, match="Invalid host_type"):
-                await client.get_log_tail("host", host_type="other", host_id=1, channel="access")
-
-            with pytest.raises(ValueError, match="Invalid host_id"):
-                await client.get_log_tail("host", host_type="proxy", host_id=0, channel="access")
-
-            with pytest.raises(ValueError, match="Invalid host_id"):
-                await client.get_log_tail("host", host_type="proxy", host_id=True, channel="access")
-
-            with pytest.raises(ValueError, match="Invalid channel"):
-                await client.get_log_tail("host", host_type="proxy", host_id=1, channel="combined")
-
-            with pytest.raises(ValueError, match="only valid when log_type='host'"):
-                await client.get_log_tail("system", host_type="proxy")
-
-            with pytest.raises(ValueError, match="Invalid lines"):
-                await client.get_log_tail(
-                    "host", host_type="proxy", host_id=1, channel="access", lines=0
-                )
-
-            with pytest.raises(ValueError, match="Invalid lines"):
-                await client.get_log_tail(
-                    "host", host_type="proxy", host_id=1, channel="access", lines=1001
-                )
-
-            with pytest.raises(ValueError, match="Invalid lines"):
-                await client.get_log_tail(
-                    "host", host_type="proxy", host_id=1, channel="access", lines=True
-                )
-
-            with pytest.raises(ValueError, match="only valid when log_type='system'"):
-                await client.get_log_tail(
-                    "host", host_type="proxy", host_id=1, channel="access", level="ERROR"
-                )
-
-            with pytest.raises(ValueError, match="Invalid level"):
-                await client.get_log_tail("system", level="TRACE")
-
-            with pytest.raises(ValueError, match="at most 200 characters"):
-                await client.get_log_tail(
-                    "host", host_type="proxy", host_id=1, channel="access", search="x" * 201
-                )

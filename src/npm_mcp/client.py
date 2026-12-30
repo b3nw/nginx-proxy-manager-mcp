@@ -27,10 +27,7 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 # Official upstream NPM >= 2.16.0 log viewer API constraints
-LOG_TYPES = ("system", "letsencrypt", "host")
-LOG_HOST_TYPES = ("proxy", "redirection", "dead", "stream")
 LOG_CHANNELS = ("access", "error")
-LOG_LEVELS = ("INFO", "WARN", "ERROR", "DEBUG", "SUCCESS", "FATAL", "COMPLETE")
 LOG_MIN_LINES = 1
 LOG_MAX_LINES = 1000
 LOG_MAX_SEARCH_LENGTH = 200
@@ -359,58 +356,21 @@ class NpmClient:
             LogTailResult with lines, size, truncated, and exists flags.
 
         Raises:
-            ValueError: If parameters violate upstream API constraints.
             NpmNotFoundError: If NPM does not expose ``/api/logs/tail`` (NPM < 2.16.0).
             NpmApiError: For permission errors (403) or other API errors.
         """
-        if log_type not in LOG_TYPES:
-            raise ValueError(f"Invalid log_type {log_type!r}: must be one of {LOG_TYPES}")
-
         params: dict[str, str | int] = {"type": log_type}
-
-        if log_type == "host":
-            if host_type not in LOG_HOST_TYPES:
-                raise ValueError(
-                    f"Invalid host_type {host_type!r}: must be one of {LOG_HOST_TYPES}"
-                )
-            if isinstance(host_id, bool) or not isinstance(host_id, int) or host_id < 1:
-                raise ValueError(f"Invalid host_id {host_id!r}: must be an integer >= 1")
-            if channel not in LOG_CHANNELS:
-                raise ValueError(f"Invalid channel {channel!r}: must be one of {LOG_CHANNELS}")
+        if host_type is not None:
             params["host_type"] = host_type
+        if host_id is not None:
             params["host_id"] = host_id
+        if channel is not None:
             params["channel"] = channel
-        else:
-            if host_type is not None or host_id is not None or channel is not None:
-                raise ValueError(
-                    "host_type, host_id, and channel are only valid when log_type='host'"
-                )
-
         if lines is not None:
-            if (
-                isinstance(lines, bool)
-                or not isinstance(lines, int)
-                or not (LOG_MIN_LINES <= lines <= LOG_MAX_LINES)
-            ):
-                raise ValueError(
-                    f"Invalid lines {lines!r}: must be an integer between "
-                    f"{LOG_MIN_LINES} and {LOG_MAX_LINES}"
-                )
             params["lines"] = lines
-
         if level is not None:
-            if log_type != "system":
-                raise ValueError("level filter is only valid when log_type='system'")
-            normalized_level = level.upper()
-            if normalized_level not in LOG_LEVELS:
-                raise ValueError(f"Invalid level {level!r}: must be one of {LOG_LEVELS}")
-            params["level"] = normalized_level
-
+            params["level"] = level.upper()
         if search:
-            if len(search) > LOG_MAX_SEARCH_LENGTH:
-                raise ValueError(
-                    f"search must be at most {LOG_MAX_SEARCH_LENGTH} characters (got {len(search)})"
-                )
             params["search"] = search
 
         response = await self._request("GET", "/logs/tail", params=params)

@@ -244,10 +244,8 @@ async def get_system_health(instance: str | None = None) -> str:
         if status.version:
             result.append(f"Version: {status.version}")
 
-        authenticated = False
         try:
             await client._ensure_authenticated()
-            authenticated = True
             result.append("Authenticated: \u2705")
             try:
                 settings_list = await client.get_settings()
@@ -256,33 +254,27 @@ async def get_system_health(instance: str | None = None) -> str:
                 result.append("Admin access: \u274c (limited permissions)")
         except NpmAuthenticationError:
             result.append("Authenticated: \u274c (check credentials)")
-
-        if authenticated:
+            result.append("Log API: \u274c (not checked \u2014 authentication failed)")
+        else:
             try:
                 sources = await client.get_log_sources()
-                host_count = (
-                    len(sources.hosts.proxy)
-                    + len(sources.hosts.redirection)
-                    + len(sources.hosts.dead)
-                    + len(sources.hosts.stream)
-                )
+                proxy_count = len(sources.hosts.get("proxy", []))
+                host_count = sum(len(v) for v in sources.hosts.values())
                 result.append(
-                    f"Log API: \u2705 (available \u2014 {len(sources.hosts.proxy)} proxy host(s), "
+                    f"Log API: \u2705 (available \u2014 {proxy_count} proxy host(s), "
                     f"{host_count} total host source(s))"
                 )
             except NpmNotFoundError:
                 result.append("Log API: \u274c (unavailable \u2014 requires NPM >= 2.16.0)")
             except NpmApiError as e:
-                if e.status_code == 403:
-                    result.append(
-                        "Log API: \u274c (permission denied \u2014 requires logs:list permission)"
-                    )
-                else:
-                    result.append(f"Log API: \u274c (API error: {e})")
+                detail = (
+                    "permission denied \u2014 requires logs:list permission"
+                    if e.status_code == 403
+                    else f"API error: {e}"
+                )
+                result.append(f"Log API: \u274c ({detail})")
             except NpmConnectionError as e:
                 result.append(f"Log API: \u274c (connection error: {e})")
-        else:
-            result.append("Log API: \u274c (not checked \u2014 authentication failed)")
 
         return "\n".join(result)
 
@@ -651,12 +643,10 @@ async def get_proxy_host_logs(
         search: Optional case-insensitive filter string (max 200 characters)
         instance: NPM instance name (omit for default)
     """
-    if isinstance(host_id, bool) or host_id < 1:
+    if host_id < 1:
         return f"Invalid host_id: {host_id!r} (must be a positive integer)."
     if log_type not in LOG_CHANNELS:
         return f"Invalid log_type: {log_type!r} (must be 'access' or 'error')."
-    if isinstance(lines, bool):
-        return f"Invalid lines: {lines!r} (must be an integer)."
 
     clamped_lines = max(LOG_MIN_LINES, min(lines, LOG_MAX_LINES))
     effective_search = search if search else None
@@ -718,17 +708,20 @@ async def get_proxy_host_logs(
         header = "\n".join(header_parts)
         if not result.lines:
             if result.size == 0:
-                if effective_search is not None:
-                    return (
-                        f"{header}\n\n(log file is empty; no entries matching '{effective_search}')"
-                    )
-                return f"{header}\n\n(log file is empty)"
-            if effective_search is not None:
-                return f"{header}\n\n(no matching log entries found)"
-            return f"{header}\n\n(no log entries returned)"
+                empty_msg = (
+                    f"(log file is empty; no entries matching '{effective_search}')"
+                    if effective_search is not None
+                    else "(log file is empty)"
+                )
+            else:
+                empty_msg = (
+                    "(no matching log entries found)"
+                    if effective_search is not None
+                    else "(no log entries returned)"
+                )
+            return f"{header}\n\n{empty_msg}"
 
-        log_output = "\n".join(result.lines)
-        return f"{header}\n\n{log_output}"
+        return f"{header}\n\n" + "\n".join(result.lines)
 
     except Exception as e:
         return _format_error(e)

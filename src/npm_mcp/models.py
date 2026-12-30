@@ -166,31 +166,9 @@ class LogTailResult(BaseModel):
     exists: bool = False
 
 
-class LogSourceLabel(BaseModel):
-    """Label descriptor for a singleton log source."""
-
-    label: str = ""
-
-
-class LogHostSource(BaseModel):
-    """Selectable host entry returned by GET /api/logs/sources."""
-
-    id: int
-    label: str = ""
-
-
-class LogHostSources(BaseModel):
-    """Per-host-type log source lists returned by GET /api/logs/sources."""
-
-    proxy: list[LogHostSource] = Field(default_factory=list)
-    redirection: list[LogHostSource] = Field(default_factory=list)
-    dead: list[LogHostSource] = Field(default_factory=list)
-    stream: list[LogHostSource] = Field(default_factory=list)
-
-
 class LogSources(BaseModel):
     """Response from GET /api/logs/sources (NPM >= 2.16.0)."""
 
-    system: LogSourceLabel = Field(default_factory=LogSourceLabel)
-    letsencrypt: LogSourceLabel = Field(default_factory=LogSourceLabel)
-    hosts: LogHostSources = Field(default_factory=LogHostSources)
+    system: dict[str, Any] = Field(default_factory=dict)
+    letsencrypt: dict[str, Any] = Field(default_factory=dict)
+    hosts: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
