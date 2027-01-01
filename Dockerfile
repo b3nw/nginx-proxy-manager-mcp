@@ -17,6 +17,10 @@ RUN uv venv /app/.venv && \
 # Production image
 FROM python:3.13-slim
 
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends curl && \
+    rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Copy virtual environment from builder
@@ -33,8 +37,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
 EXPOSE 8000
 
 # Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "import httpx; httpx.get('http://localhost:8000/mcp', timeout=5)" || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+    CMD ["curl", "--fail", "--silent", "--show-error", "--output", "/dev/null", "--location", "--max-redirs", "0", "--connect-timeout", "2", "--max-time", "5", "http://127.0.0.1:8000/health"]
 
 # Run the MCP server
 ENTRYPOINT ["python", "-m", "npm_mcp.main"]
