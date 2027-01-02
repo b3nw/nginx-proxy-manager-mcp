@@ -25,11 +25,26 @@ services:
     # env_file:
     #   - .env
     healthcheck:
-      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/mcp', timeout=5)"]
+      test:
+        - CMD
+        - curl
+        - --fail
+        - --silent
+        - --show-error
+        - --output
+        - /dev/null
+        - --location
+        - --max-redirs
+        - "0"
+        - --connect-timeout
+        - "2"
+        - --max-time
+        - "5"
+        - http://127.0.0.1:8000/health
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 10s
+      start_period: 20s
 
 # Example: Running alongside NPM in same compose stack
 # services:

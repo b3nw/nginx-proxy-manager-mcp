@@ -16,6 +16,32 @@ def setup_logging() -> None:
     )
 
 
+def create_http_app():
+    """Construct the HTTP ASGI application with /health and optional bearer auth."""
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    from .server import mcp
+
+    # Always construct the HTTP app using the same FastMCP.http_app()
+    # so that its lifespan (StreamableHTTPSessionManager background task) runs correctly.
+    app = mcp.http_app()
+
+    # Mount /health directly on the inner router (GET/HEAD only, no upstream calls)
+    app.router.routes.insert(
+        0,
+        Route("/health", lambda r: PlainTextResponse("ok"), methods=["GET"]),
+    )
+
+    if settings.mcp_auth_token:
+        logging.getLogger(__name__).info("Bearer token authentication enabled")
+        from .auth import BearerAuthMiddleware
+
+        app.add_middleware(BearerAuthMiddleware, token=settings.mcp_auth_token)
+
+    return app
+
+
 def main() -> None:
     """Main entry point for the MCP server."""
     parser = argparse.ArgumentParser(description="NPM MCP Server")
@@ -41,30 +67,14 @@ def main() -> None:
     setup_logging()
     logger = logging.getLogger(__name__)
 
-    # Import server here to avoid circular imports
-    from .server import mcp
-
     if args.transport == "stdio":
+        from .server import mcp
+
         logger.info("Starting MCP server in stdio mode")
         mcp.run(transport="stdio")
     else:
         logger.info(f"Starting MCP server in HTTP mode on {args.host}:{args.port}")
-
-        # Always construct the HTTP app using the same FastMCP.http_app()
-        # so that its lifespan (StreamableHTTPSessionManager background task) runs correctly.
-        app = mcp.http_app()
-
-        # Mount /health directly on the inner router
-        from starlette.responses import PlainTextResponse
-        from starlette.routing import Route
-
-        app.router.routes.insert(0, Route("/health", lambda r: PlainTextResponse("ok")))
-
-        if settings.mcp_auth_token:
-            logger.info("Bearer token authentication enabled")
-            from .auth import BearerAuthMiddleware
-
-            app.add_middleware(BearerAuthMiddleware, token=settings.mcp_auth_token)
+        app = create_http_app()
 
         import uvicorn
 
